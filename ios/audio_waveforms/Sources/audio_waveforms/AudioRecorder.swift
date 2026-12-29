@@ -36,6 +36,8 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
     private var isPausedInPlace = false
     // Length of the parts recorded before the last resume.
     private var finishedPartsDuration: TimeInterval = 0
+    private let sessionOptions: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth]
+    private var overrideAudioSession = true
     init(channel: FlutterMethodChannel){
         flutterChannel = channel
         bytesStreamEngine = RecorderBytesStreamEngine(channel: channel)
@@ -66,7 +68,6 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
             settings[AVLinearPCMIsFloatKey] = recordingSettings.linearPCMIsFloat
         }
 
-        let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth]
         if (recordingSettings.path == nil) {
             let documentDirectory = getDocumentDirectory(result)
             let date = Date()
@@ -80,8 +81,9 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
         
         
         do {
-            if recordingSettings.overrideAudioSession {
-                try AVAudioSession.sharedInstance().setCategory(.playAndRecord, options: options)
+            overrideAudioSession = recordingSettings.overrideAudioSession
+            if overrideAudioSession {
+                try AVAudioSession.sharedInstance().setCategory(.playAndRecord, options: sessionOptions)
                 try AVAudioSession.sharedInstance().setActive(true)
             }
             audioUrl = URL(fileURLWithPath: self.path!)
@@ -284,6 +286,13 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
         guard let audioUrl = audioUrl else {
             result(FlutterError(code: Constants.audioWaveforms, message: "Failed to resume recording", details: "Recording was never started"))
             return
+        }
+        // A video or another player may have switched the session to playback while paused.
+        // If switching back fails, `record()` below refuses to start.
+        let session = AVAudioSession.sharedInstance()
+        if overrideAudioSession && session.category != .playAndRecord {
+            try? session.setCategory(.playAndRecord, options: sessionOptions)
+            try? session.setActive(true)
         }
         if isPausedInPlace {
             isPausedInPlace = false
