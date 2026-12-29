@@ -185,11 +185,18 @@ class RecorderController extends ChangeNotifier {
           _setRecorderState(RecorderState.initialized);
         }
         if (_recorderState.isInitialized) {
-          _isRecording = await AudioWaveformsInterface.instance.record(
-            recorderSetting: recorderSettings,
-            path: path,
-            overrideAudioSession: overrideAudioSession,
-          );
+          try {
+            _isRecording = await AudioWaveformsInterface.instance.record(
+              recorderSetting: recorderSettings,
+              path: path,
+              overrideAudioSession: overrideAudioSession,
+            );
+          } on PlatformException {
+            // Otherwise Android would skip initialising the recorder next time
+            // and record into this path again.
+            _setRecorderState(RecorderState.stopped);
+            rethrow;
+          }
           if (_isRecording) {
             _setRecorderState(RecorderState.recording);
           } else {
