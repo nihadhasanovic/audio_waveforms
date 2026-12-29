@@ -71,7 +71,7 @@ class CommonEncoder {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** Forces the encoder to stop if the codec never reports end-of-stream */
+    /** Forces the encoder to stop if the codec goes quiet without reporting end-of-stream */
     private val forceStop = Runnable {
         Log.w(Constants.LOG_TAG, "Encoder did not finish in ${STOP_TIMEOUT_MS}ms, forcing stop")
         stopEncoder()
@@ -220,6 +220,9 @@ class CommonEncoder {
                     return
                 }
 
+                // Still encoding what was recorded, which can take a while on a busy phone.
+                if (isEncodingComplete) restartForceStopTimer()
+
                 // Normalize output timestamps to start from 0
                 if (firstOutputTimestamp == -1L && info.presentationTimeUs > 0) {
                     firstOutputTimestamp = info.presentationTimeUs
@@ -343,6 +346,11 @@ class CommonEncoder {
             // onInputBufferAvailable does it once the remaining audio is fed.
             feedEncoder()
         }
+        restartForceStopTimer()
+    }
+
+    private fun restartForceStopTimer() {
+        mainHandler.removeCallbacks(forceStop)
         mainHandler.postDelayed(forceStop, STOP_TIMEOUT_MS)
     }
 
@@ -655,7 +663,7 @@ class CommonEncoder {
     }
 
     private companion object {
-        /** How long to wait for the codec to report end-of-stream after stop */
+        /** How long to wait for the codec's next output after stop */
         const val STOP_TIMEOUT_MS = 2000L
 
         /** Sample buffer size used when the track doesn't report its max sample size */
