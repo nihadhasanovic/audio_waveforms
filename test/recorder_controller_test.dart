@@ -18,7 +18,11 @@ void main() {
           if (call.method == failingMethod) {
             throw PlatformException(code: 'failed');
           }
-          return true;
+          return switch (call.method) {
+            Constants.pauseRecording => false,
+            Constants.stopRecording => <Object?, Object?>{},
+            _ => true,
+          };
         });
   });
 
@@ -41,4 +45,21 @@ void main() {
     await controller.record(path: '/second.m4a');
     expect(controller.recorderState, RecorderState.recording);
   });
+
+  for (final isPaused in [false, true]) {
+    test('can record again after a failed stop, paused: $isPaused', () async {
+      final controller = RecorderController();
+      await controller.record(path: '/first.m4a');
+      if (isPaused) await controller.pause();
+
+      failingMethod = Constants.stopRecording;
+      await expectLater(controller.stop(), throwsA(isA<PlatformException>()));
+      expect(controller.recorderState, RecorderState.stopped);
+      expect(controller.isRecording, isFalse);
+
+      failingMethod = null;
+      await controller.record(path: '/second.m4a');
+      expect(controller.recorderState, RecorderState.recording);
+    });
+  }
 }

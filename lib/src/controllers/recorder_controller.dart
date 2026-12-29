@@ -288,7 +288,17 @@ class RecorderController extends ChangeNotifier {
   /// left of for previous recording.
   Future<String?> stop([bool callReset = true]) async {
     if (_recorderState.isRecording || _recorderState.isPaused) {
-      final audioInfo = await AudioWaveformsInterface.instance.stop();
+      final Map<String, dynamic> audioInfo;
+      try {
+        audioInfo = await AudioWaveformsInterface.instance.stop();
+      } on PlatformException {
+        // The native recorder is released even when saving the file fails.
+        _isRecording = false;
+        _elapsedDuration = Duration.zero;
+        _setRecorderState(RecorderState.stopped);
+        if (callReset) reset();
+        rethrow;
+      }
       _isRecording = false;
       if (audioInfo[Constants.resultDuration] != null) {
         final duration = audioInfo[Constants.resultDuration];
