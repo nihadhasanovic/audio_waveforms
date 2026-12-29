@@ -291,7 +291,10 @@ class AudioRecorder : PluginRegistry.RequestPermissionsResultListener {
             // initCodec already replied with the error if it failed.
             val isInitialised =
                 commonEncoder.initCodec(recorderSettings = recorderSettings!!, result = result)
-            if (!isInitialised) return
+            if (!isInitialised) {
+                release()
+                return
+            }
         }
         audioRecord?.startRecording()
         recorderState = RecorderState.Recording
