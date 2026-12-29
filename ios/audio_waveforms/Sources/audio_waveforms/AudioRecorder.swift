@@ -34,9 +34,16 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
     private let appendGroup = DispatchGroup()
     // Whether the file is kept open on pause because it can't be appended to.
     private var isPausedInPlace = false
+    // Length of the parts recorded before the last resume.
+    private var finishedPartsDuration: TimeInterval = 0
     init(channel: FlutterMethodChannel){
         flutterChannel = channel
         bytesStreamEngine = RecorderBytesStreamEngine(channel: channel)
+        super.init()
+        bytesStreamEngine.recordedDuration = { [weak self] in
+            guard let self = self else { return 0 }
+            return Int((self.finishedPartsDuration + (self.audioRecorder?.currentTime ?? 0)) * 1000)
+        }
     }
 
     func startRecording(_ result: @escaping FlutterResult,_ recordingSettings: RecordingSettings){
@@ -87,15 +94,16 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
             recorderSettings = settings
             segmentUrl = nil
             isPausedInPlace = false
+            finishedPartsDuration = 0
             lastStoppedRecorder = nil
             
             audioRecorder?.delegate = self
             audioRecorder?.isMeteringEnabled = true
-            audioRecorder?.record()
+            guard audioRecorder?.record() == true else {
+                throw appendError("The microphone is in use")
+            }
             do {
-                try bytesStreamEngine.attach(
-                    sampleRate: recordingSettings.sampleRate ?? Constants.defaultSampleRate
-                )
+                try bytesStreamEngine.attach()
             } catch {
                 // The file recorder is already running; stop it so Dart's failure matches native state.
                 audioRecorder?.stop()
@@ -116,6 +124,7 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
         let url = audioUrl
         let path = self.path
         let segment = segmentUrl
+        finishedPartsDuration += recorder?.currentTime ?? 0
         audioRecorder = nil
         segmentUrl = nil
         isPausedInPlace = false
@@ -251,6 +260,7 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
             return
         }
         let segment = segmentUrl
+        finishedPartsDuration += recorder.currentTime
         audioRecorder = nil
         segmentUrl = nil
         // AVAudioRecorder only finalises the file on stop, so stop instead of
@@ -278,7 +288,7 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
         if isPausedInPlace {
             isPausedInPlace = false
             audioRecorder?.record()
-            bytesStreamEngine.resume()
+            try? bytesStreamEngine.resume()
             result(true)
             return
         }
@@ -287,16 +297,25 @@ public class AudioRecorder: NSObject, AVAudioRecorderDelegate{
         let segmentUrl = FileManager.default.temporaryDirectory
             .appendingPathComponent("resumed_\(audioUrl.lastPathComponent)")
         do {
-            audioRecorder = try AVAudioRecorder(url: segmentUrl, settings: recorderSettings)
+            let recorder = try AVAudioRecorder(url: segmentUrl, settings: recorderSettings)
+            recorder.delegate = self
+            recorder.isMeteringEnabled = true
+            // iOS refuses for example during a call. Failing keeps the recording paused,
+            // instead of going on without recording anything.
+            guard recorder.record() else { throw appendError("The microphone is in use") }
+            do {
+                try bytesStreamEngine.resume()
+            } catch {
+                recorder.stop()
+                throw error
+            }
+            audioRecorder = recorder
+            self.segmentUrl = segmentUrl
         } catch {
+            bytesStreamEngine.pause()
             result(FlutterError(code: Constants.audioWaveforms, message: "Failed to resume recording", details: error.localizedDescription))
             return
         }
-        self.segmentUrl = segmentUrl
-        audioRecorder?.delegate = self
-        audioRecorder?.isMeteringEnabled = true
-        audioRecorder?.record()
-        bytesStreamEngine.resume()
         result(true)
     }
 

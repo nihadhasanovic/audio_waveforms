@@ -20,7 +20,10 @@ class RecorderBytesStreamEngine {
         get { pausedLock.lock(); defer { pausedLock.unlock() }; return _paused }
         set { pausedLock.lock(); _paused = newValue; pausedLock.unlock() }
     }
-    private var totalFrames: AVAudioFramePosition = 0
+    /// Length of the recording in milliseconds, read on the main thread. Taken from the recorder,
+    /// since this engine drifts from it when the app is suspended and stops during a call.
+    var recordedDuration: () -> Int = { 0 }
+    private var configurationObserver: NSObjectProtocol?
 
     init(channel: FlutterMethodChannel) {
         flutterChannel = channel
@@ -28,7 +31,22 @@ class RecorderBytesStreamEngine {
 
     /// Starts the audio engine with a fresh input tap. Throws if the engine fails to start; the
     /// caller owns replying to Flutter so the result is sent exactly once.
-    func attach(sampleRate: Int) throws {
+    func attach() throws {
+        // A recording stopped while paused must not leave the next one paused.
+        paused = false
+        // The engine stops by itself when the microphone changes, for example to a headset.
+        if configurationObserver == nil {
+            configurationObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main
+            ) { [weak self] _ in
+                guard let self, !self.paused, !self.audioEngine.isRunning else { return }
+                try? self.startEngine()
+            }
+        }
+        try startEngine()
+    }
+
+    private func startEngine() throws {
         let inputNode = audioEngine.inputNode
 
         // Reset any previous engine/tap state before installing a new tap.
@@ -39,24 +57,20 @@ class RecorderBytesStreamEngine {
             audioEngine.stop()
         }
         inputNode.removeTap(onBus: 0)
-        totalFrames = 0
-        // A recording stopped while paused must not leave the next one paused.
-        paused = false
+
+        // Without a microphone, for example during a call, `installTap` would crash.
+        guard inputNode.outputFormat(forBus: 0).sampleRate > 0 else {
+            throw NSError(domain: Constants.audioWaveforms, code: 0, userInfo: [
+                NSLocalizedDescriptionKey: "No microphone available",
+            ])
+        }
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { (buffer, time) in
             if self.paused {
                 return
             }
             if let (convertedBytes, normalizedRms) = self.convertToFlutterType(buffer) {
-                self.totalFrames += AVAudioFramePosition(buffer.frameLength)
-                let effectiveSampleRate = buffer.format.sampleRate > 0 ? buffer.format.sampleRate : Double(sampleRate)
-                let duration = Double(self.totalFrames) / effectiveSampleRate
-                let milliseconds = Int(duration * 1000)
-                self.sendToFlutter(
-                    convertedBytes,
-                    normalizedRms: normalizedRms,
-                    milliSeconds: milliseconds
-                )
+                self.sendToFlutter(convertedBytes, normalizedRms: normalizedRms)
             }
         }
         do {
@@ -73,13 +87,20 @@ class RecorderBytesStreamEngine {
         paused = true
     }
 
-    func resume() {
+    func resume() throws {
         paused = false
+        // A call or another app's audio stops the engine for good.
+        if !audioEngine.isRunning {
+            try startEngine()
+        }
     }
 
     func detach() {
         paused = false
-        totalFrames = 0
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
+        configurationObserver = nil
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.stop()
     }
@@ -115,13 +136,13 @@ class RecorderBytesStreamEngine {
 
     }
 
-    private func sendToFlutter(_ buffer: FlutterStandardTypedData, normalizedRms: Double, milliSeconds: Int) {
+    private func sendToFlutter(_ buffer: FlutterStandardTypedData, normalizedRms: Double) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             flutterChannel.invokeMethod(Constants.onAudioChunk, arguments: [
                 Constants.bytes: buffer,
                 Constants.normalisedRms: normalizedRms,
-                Constants.recordedDuration: milliSeconds,
+                Constants.recordedDuration: recordedDuration(),
             ])
         }
     }
